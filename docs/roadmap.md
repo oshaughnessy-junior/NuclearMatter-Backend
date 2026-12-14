@@ -66,8 +66,11 @@ EOS, and understand *every* residual.
    transitions.  Publish the curves.
 4. **Adversarial EOS ladder** (extend `tests/`):
    analytic (Tolman VII / constant-density, closed-form k₂) → smooth tabulated
-   (SLy/APR/MPA1 via lalsim) → metamodel → **strong first-order transition + twin
-   stars** (already have the junction; add the RePrimAnd cross-check) → multi-segment.
+   (SLy/APR/MPA1 via lalsim) → metamodel → **2nd/3rd-order percolated transitions
+   with non-monotonic $c_s^2$ bumps** (Clevinger+2026 `arXiv:2506.24069`,
+   Hammond+2026 `arXiv:2508.10698`; covered in `tests/test_phase_transition.py`) →
+   **strong first-order transition + twin stars** (already have the junction;
+   add the RePrimAnd cross-check) → multi-segment.
 5. **Tidal sector.**  Validate Λ and k₂ to the §0 budget, including the discontinuity
    junction, against RePrimAnd and `qlimr`.
 6. **Moment of inertia / slow rotation** (cheap, high-value): add I(M) and the

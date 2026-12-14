@@ -31,7 +31,14 @@ Anchors: the low end is **this backend's own nuclear band** (metamodel at
 :math:`2\,n_{\rm sat}` with NEPs sampled per draw), making the prior self-contained;
 the high end is the partial-N3LO pQCD point at :math:`\mu = 2.6` GeV (Gorda et al.
 2021 values), with the scale parameter :math:`X` sampled log-uniformly in
-:math:`[1, 4]`.
+:math:`[1, 4]`.  Because the nonparametric bridge activates above
+:math:`n_L = 2\,n_{\rm sat}` while the smooth NEP metamodel governs
+:math:`n \le n_L`, localized :math:`c_s^2` bumps below :math:`2\,n_{\rm sat}` are
+suppressed by construction (consistent with GW170817 and STAR/HADES heavy-ion
+flow bounds, Tan et al. 2022 ``arXiv:2106.03890``; Yao et al. 2024
+``arXiv:2311.18819``), whereas 2–3 :math:`n_{\rm sat}` bumps remain
+within the bridge support.  When auditing low-density sensitivity, lower
+``n_L_fac`` explicitly rather than relying on NEP width alone.
 
 .. code-block:: bash
 
