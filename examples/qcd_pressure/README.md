@@ -1,5 +1,7 @@
 # HS(DD2) pressure-window replay
 
+The [Fig. 2 reproduction](FIGURE2.md) starts from the original CompOSE table and checks all three density curves. The six-state replay below tests the two-sided pressure window.
+
 This standalone example checks Eqs. 1–3 of [Mroczek (2026)](https://arxiv.org/pdf/2612.33592v1) on all six HS(DD2) rows distributed with [qcd-eos-bounds 1.0.0](https://doi.org/10.5281/zenodo.25455461). It shares the author's boundary arrays and input rows. The scalar calculation factors the difference of squares and intersects bounds one realization at a time. The reference uses matrix products. This checks the pressure calculation downstream of table preparation.
 
 ## Run
