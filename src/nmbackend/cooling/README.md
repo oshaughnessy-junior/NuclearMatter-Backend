@@ -98,7 +98,7 @@ returns log10 L_gamma^inf on (mass, gap model, envelope, age), with a validity m
 Envelopes are physical fractions f, and each star uses eta_PCY = g_s14^2 f.
 `grid.star_curves` does one star. It shares the C and L_nu sums across envelopes,
 runs the crust march on a coarse T_b grid, and gives the same result as
-`physics.isothermal_curve` to 1e-3 dex (`tests/test_cooling_grid.py`). The paper-7
+`physics.isothermal_curve` to 2e-3 dex (`tests/test_cooling_grid.py`). The paper-7
 use and validation are in nmb-papers `paper7_cooling_population/analyses/inference/grid/`.
 
 ## Zone dump

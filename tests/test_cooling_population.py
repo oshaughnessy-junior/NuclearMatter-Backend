@@ -119,3 +119,103 @@ def test_mixture_weights_respected():
     hi = log_like_grid(S, np.array([2.2]), IsoPopulation(np.array([1.6]), np.array([0.15]),
                                                          np.array([0.]), np.array([0.5])), m)
     assert hi[0, 0, 0] > lo[0, 0, 0] + 1.0
+
+
+def test_source_mass_kernels_late_age_nans_and_4d_valid():
+    """Late-age NaNs past 1e5 yr and 4D valid masks must not drop young sources."""
+    M, L = toy_grid(1.5, 2.1)
+    m_fine = np.linspace(1.0, 2.1, 221)
+    L_late_nan = L.copy()
+    L_late_nan[..., LOG_T > 5.0] = np.nan
+    valid_4d = np.isfinite(L_late_nan)
+
+    young = CoolingSource("young", dict(form="box_log10t", lo=2.9, hi=3.1),
+                          dict(form="split_normal_log10L", mode=33.6, sigma_lo=0.2, sigma_hi=0.2))
+    old = CoolingSource("old", dict(form="box_log10t", lo=5.3, hi=5.6),
+                        dict(form="split_normal_log10L", mode=32.7, sigma_lo=0.2, sigma_hi=0.2))
+
+    S_ref = source_mass_kernels(L, M, LOG_T, [young], m_fine)
+    S_young = source_mass_kernels(L_late_nan, M, LOG_T, [young], m_fine, valid=valid_4d)
+    np.testing.assert_allclose(S_young, S_ref, rtol=1e-12, atol=1e-12)
+    assert np.all(S_young > 0)
+
+    S_old = source_mass_kernels(L_late_nan, M, LOG_T, [old], m_fine, valid=valid_4d)
+    assert np.all(S_old == 0.0)
+
+    # Bracketing validity: an invalid neighbor must exclude interior w > 0, never blend with 0.0
+    valid_3d = np.ones(L.shape[:3], bool)
+    valid_3d[1, :, :] = False
+    m_probe = np.array([M[0], M[0] + 5e-4 * (M[1] - M[0]), M[1]])
+    S_br = source_mass_kernels(L, M, LOG_T, [young], m_probe, valid=valid_3d)
+    assert np.all(S_br[0, :, 0] > 0)
+    assert np.all(S_br[0, :, 1] == 0.0)
+    assert np.all(S_br[0, :, 2] == 0.0)
+
+
+def test_split_at_onset_exact_mid_no_blend():
+    """m_fine landing directly on mid must not blend slow and fast tracks."""
+    import pytest
+    from nmbackend.inference.cooling_population import split_at_onset, _interp_mass
+
+    M = np.array([1.0, 1.2, 1.4, 1.6])
+    L = np.array([33.0, 33.0, 30.0, 30.0])[:, None]
+    nd = np.array([0, 0, 1, 2])
+    M2, L2 = split_at_onset(M, nd, L)
+    mid = 0.5 * (M[1] + M[2])
+    v = _interp_mass(L2, M2, np.array([1.2999, mid, 1.30, 1.3001]))[:, 0]
+    np.testing.assert_allclose(v, [33.0, 33.0, 30.0, 30.0])
+
+    # Tight spacing with explicit eps must stay monotone
+    M_tight = np.array([1.0, 1.2999995, 1.3000005, 1.6])
+    M2_t, _ = split_at_onset(M_tight, nd, L, eps=1e-6)
+    assert np.all(np.diff(M2_t) >= 0)
+
+    with pytest.raises(ValueError):
+        split_at_onset(np.array([1.4]), np.array([0]), L[:1])
+    with pytest.raises(ValueError):
+        split_at_onset(np.array([1.4, 1.2, 1.6]), np.array([0, 0, 1]), L[:3])
+
+
+def test_star_mass_posterior_scalar_f_ecsn():
+    """Scalar f_ecsn > 0 must broadcast cleanly with multi-sample mu."""
+    M, L = toy_grid(1.5, 2.1)
+    m_fine = np.linspace(1.0, 2.1, 221)
+    src = CoolingSource("s", dict(form="box_log10t", lo=3.8, hi=4.2),
+                        dict(form="split_normal_log10L", mode=33.2, sigma_lo=0.2, sigma_hi=0.2))
+    S = source_mass_kernels(L, M, LOG_T, [src], m_fine)[None]      # [e=1, i=1, g, m]
+    mmax = np.array([2.1])
+    pop_scalar = IsoPopulation(mu=np.array([1.3, 1.5, 1.7]), sigma=np.array([0.15, 0.2, 0.25]),
+                               alpha=np.array([0.0, 1.0, 2.0]), f_ecsn=0.1)
+    pop_vec = IsoPopulation(mu=pop_scalar.mu, sigma=pop_scalar.sigma,
+                            alpha=pop_scalar.alpha, f_ecsn=np.full(3, 0.1))
+
+    lnL_s = log_like_grid(S, mmax, pop_scalar, m_fine)
+    lnL_v = log_like_grid(S, mmax, pop_vec, m_fine)
+    np.testing.assert_allclose(lnL_s, lnL_v, rtol=1e-12, atol=1e-12)
+
+    w_s, _, _ = posterior_weights(lnL_s)
+    w_v, _, _ = posterior_weights(lnL_v)
+    p_s = star_mass_posterior(w_s, S[:, 0], mmax, pop_scalar, m_fine)
+    p_v = star_mass_posterior(w_v, S[:, 0], mmax, pop_vec, m_fine)
+    np.testing.assert_allclose(p_s, p_v, rtol=1e-12, atol=1e-12)
+    assert abs(_trapz(p_s, m_fine) - 1.0) < 1e-3
+
+
+def test_uniform_log10L_far_tail_stability():
+    """uniform_log10L must remain smooth and accurate in far tails without 1e-300 clipping."""
+    from scipy.special import log_ndtr
+
+    src = CoolingSource("u", dict(form="box_log10t", lo=3.0, hi=3.5),
+                        dict(form="uniform_log10L", lo=32.0, hi=33.0), sigma_sys=0.04)
+    s = np.hypot(0.03, 0.04)                                       # 0.05
+    ll_lo = thermal_loglike(32.0 - 10.0 * s, src)
+    ll_hi = thermal_loglike(33.0 + 10.0 * s, src)
+    assert np.isfinite(ll_lo) and np.isfinite(ll_hi)
+    assert abs(ll_lo - ll_hi) < 1e-12
+    assert abs(ll_lo - log_ndtr(-10.0)) < 1e-6
+
+    # Farther tail where erf(a)-erf(b) would cancel to 0 and hit log(1e-300) ~ -690.78
+    ll_far = thermal_loglike(32.0 - 40.0 * s, src)
+    assert np.isfinite(ll_far)
+    assert abs(ll_far - log_ndtr(-40.0)) < 1e-6
+    assert ll_far < np.log(1e-300)

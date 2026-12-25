@@ -132,8 +132,13 @@ def star_curves(star: Star, gaps: Sequence[GapModel], eta_pcy, t_grid,
     (APR 1.4 and 2.0, all eight paper-7 gap sets); 4 and 10 iterations agree
     exactly.
     """
+    if len(gaps) == 0:
+        raise ValueError("gaps must be non-empty")
     if {g.ca_n3p2 for g in gaps} != {0.5}:
         raise ValueError("star_curves uses ca_n3p2 = 0.5 for every gap model")
+    eta_pcy = np.asarray(eta_pcy, float)
+    if eta_pcy.ndim != 1 or eta_pcy.size == 0 or not np.all(np.isfinite(eta_pcy)) or np.any(eta_pcy < 0):
+        raise ValueError("eta_pcy must be a non-empty, finite, non-negative 1-D array")
     T = np.sort(T_GRID() if T_grid is None else np.asarray(T_grid, float))[::-1]
     Tm = np.geomspace(T[0], T[-1], int(n_march))
     tcs = [star.tc(g) for g in gaps]
@@ -175,13 +180,31 @@ def eos_curve_grid(eos_table, masses, gaps: Sequence[GapModel], f_env, t_grid, *
     exp_phi_s, eta_pcy (n_M, n_eta), n_durca_zones, star_ok and
     logL_pcy_floor (n_M,): log10 L_gamma^inf at local T_s = 10^4.7 K, below
     which PCY97 is extrapolated.  T_eff^inf = (L / (4 pi sigma radius^2))^(1/4)
-    / exp_phi_s^(1/2) reproduces NSCool's convention.
+    * exp_phi_s^(1/2) reproduces NSCool's convention.  Note the dual-zone
+    redshift convention matching ``_l_gamma``: ``exp_phi_s`` is
+    ``ephi[imax - 1]`` (used for ``T_eff^inf``), whereas ``logL_pcy_floor``
+    uses ``ephi[imax]`` (matching ``L_gamma^inf = 4 pi radius^2 sigma T_s^4
+    ephi[imax]^2``).
     """
+    if len(gaps) == 0:
+        raise ValueError("gaps must be non-empty")
+    if {g.ca_n3p2 for g in gaps} != {0.5}:
+        raise ValueError("eos_curve_grid uses ca_n3p2 = 0.5 for every gap model")
+    masses = np.asarray(masses, float)
+    if masses.ndim != 1:
+        raise ValueError("masses must be a 1-D array")
+    f_env = np.asarray(f_env, float)
+    if f_env.ndim != 1 or f_env.size == 0 or not np.all(np.isfinite(f_env)) or np.any(f_env < 0):
+        raise ValueError("f_env must be a non-empty, finite, non-negative 1-D array")
+    t_grid = np.asarray(t_grid, float)
+    if nc_seed is None:
+        seeds = np.full(masses.size, 0.3)
+    else:
+        seeds = np.asarray(nc_seed, float)
+        if seeds.shape != (masses.size,) or not np.all(np.isfinite(seeds)) or np.any(seeds <= 0):
+            raise ValueError("nc_seed must be a finite, positive 1-D array matching masses")
     ns = nscool or NSCool()
     eos_table = str(eos_table or ns.default_eos)
-    masses = np.asarray(masses, float)
-    f_env = np.asarray(f_env, float)
-    t_grid = np.asarray(t_grid, float)
     nM, nG, nE, nT = masses.size, len(gaps), f_env.size, t_grid.size
     out = dict(logL=np.full((nM, nG, nE, nT), np.nan),
                valid=np.zeros((nM, nG, nE, nT), bool),
@@ -190,30 +213,31 @@ def eos_curve_grid(eos_table, masses, gaps: Sequence[GapModel], f_env, t_grid, *
                eta_pcy=np.full((nM, nE), np.nan), n_durca_zones=np.zeros(nM, int),
                star_ok=np.zeros(nM, bool), logL_pcy_floor=np.full(nM, np.nan),
                error=[""] * nM)
-    seeds = np.full(nM, 0.3) if nc_seed is None else np.asarray(nc_seed, float)
     work = tempfile.mkdtemp(prefix="grid_", dir=ns.workroot)
-    for k, M in enumerate(masses):
-        try:
-            prof = os.path.join(work, "prof.dat")
-            ns.make_profile(eos_table, float(M), prof, rhoc_start=float(seeds[k]),
-                            timeout=timeout)
-            d = ns.zone_dump([1e8], profile=prof, eos_table=eos_table,
-                             rhocore=rhocore, rho_b=rhocore, timeout=timeout)
-        except Exception as e:          # NSCoolError, TOV past M_max, PAUSE
-            out["error"][k] = f"{type(e).__name__}: {str(e)[:200]}"
-            continue
-        s = Star.from_dump(d)
-        eta = d.gs14 ** 2 * f_env
-        c = star_curves(s, gaps, eta, t_grid, T_grid)
-        out["logL"][k], out["valid"][k], out["t_max"][k] = c
-        im = d.imax
-        out["gs14"][k], out["radius_cm"][k] = d.gs14, float(d.star["rad"][im])
-        out["exp_phi_s"][k] = float(d.star["ephi"][im - 1])   # as _l_gamma for Teff_inf
-        out["eta_pcy"][k] = eta
-        out["n_durca_zones"][k] = int(np.sum(d.star["idurca_np"][d.zones] > 0))
-        e_s = float(d.star["ephi"][im])           # L_gamma^inf = L_local e_s^2
-        out["logL_pcy_floor"][k] = np.log10(4 * np.pi * out["radius_cm"][k] ** 2 * 5.67e-5
-                                            * TS_PCY_MIN ** 4 * e_s ** 2)
-        out["star_ok"][k] = True
-    shutil.rmtree(work, ignore_errors=True)
+    try:
+        for k, M in enumerate(masses):
+            try:
+                prof = os.path.join(work, "prof.dat")
+                ns.make_profile(eos_table, float(M), prof, rhoc_start=float(seeds[k]),
+                                timeout=timeout)
+                d = ns.zone_dump([1e8], profile=prof, eos_table=eos_table,
+                                 rhocore=rhocore, rho_b=rhocore, timeout=timeout)
+            except Exception as e:          # NSCoolError, TOV past M_max, PAUSE
+                out["error"][k] = f"{type(e).__name__}: {str(e)[:200]}"
+                continue
+            s = Star.from_dump(d)
+            eta = d.gs14 ** 2 * f_env
+            c = star_curves(s, gaps, eta, t_grid, T_grid)
+            out["logL"][k], out["valid"][k], out["t_max"][k] = c
+            im = d.imax
+            out["gs14"][k], out["radius_cm"][k] = d.gs14, float(d.star["rad"][im])
+            out["exp_phi_s"][k] = float(d.star["ephi"][im - 1])   # as _l_gamma for Teff_inf
+            out["eta_pcy"][k] = eta
+            out["n_durca_zones"][k] = int(np.sum(d.star["idurca_np"][d.zones] > 0))
+            e_s = float(d.star["ephi"][im])           # L_gamma^inf = L_local e_s^2
+            out["logL_pcy_floor"][k] = np.log10(4 * np.pi * out["radius_cm"][k] ** 2 * 5.67e-5
+                                                * TS_PCY_MIN ** 4 * e_s ** 2)
+            out["star_ok"][k] = True
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     return out

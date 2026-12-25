@@ -1,12 +1,13 @@
 """Curve grid (nmbackend.cooling.grid): the factored evaluation equals the
 plain JAX isothermal curve, and the EOS-level grid has the documented layout.
 Skips unless NSCool is built; NSCOOL_REQUIRED=1 (CI) makes it run."""
+import dataclasses
 import os
 
 import numpy as np
 import pytest
 
-from nmbackend.cooling import GapModel, default_home
+from nmbackend.cooling import default_home
 
 pytestmark = pytest.mark.skipif(
     not (default_home() / "Code" / "NSCool_iso.out").is_file()
@@ -54,3 +55,30 @@ def test_eos_curve_grid_layout():
     young = T_AGE <= 1e4
     assert np.all(o["logL"][:2, 0, 1, young] > o["logL"][:2, 0, 0, young])
     assert np.all(np.diff(o["logL"][:2, 0, 0, young], axis=-1) < 0)
+
+    # T_eff^inf = (L / (4 pi sigma R^2))^(1/4) * exp_phi_s^(1/2) matches isothermal_curve
+    s = Star.from_dump(R.dump(2.0))
+    T = np.geomspace(3e4, 1e10, 200)
+    p = isothermal_curve(T, s, s.tc(GAPS[0]), eta=0.0, rho_b=s.rhocore)
+    L_inf = 10.0 ** o["logL"][1, 0, 0]
+    teff_grid = (L_inf / (4.0 * np.pi * 5.67e-5 * o["radius_cm"][1] ** 2)) ** 0.25 \
+        * o["exp_phi_s"][1] ** 0.5
+    ref_logT, v, _ = _on_ages(np.asarray(p.t_yr), np.asarray(p.Teff_inf), T_AGE)
+    np.testing.assert_allclose(np.log10(teff_grid[v]), ref_logT[v], atol=1e-3)
+
+
+def test_eos_curve_grid_upfront_validation():
+    """Invalid gaps, f_env, or nc_seed fail upfront before launching NSCool."""
+    with pytest.raises(ValueError, match="gaps"):
+        eos_curve_grid(None, [1.4], [], [0.0], T_AGE)
+    bad_gap = dataclasses.replace(GAPS[0], ca_n3p2=2.0)
+    with pytest.raises(ValueError, match="ca_n3p2"):
+        eos_curve_grid(None, [1.4], [bad_gap], [0.0], T_AGE)
+    with pytest.raises(ValueError, match="f_env"):
+        eos_curve_grid(None, [1.4], GAPS[:1], [], T_AGE)
+    with pytest.raises(ValueError, match="f_env"):
+        eos_curve_grid(None, [1.4], GAPS[:1], [-1e-8], T_AGE)
+    with pytest.raises(ValueError, match="nc_seed"):
+        eos_curve_grid(None, [1.4, 2.0], GAPS[:1], [0.0], T_AGE, nc_seed=[0.3])
+    with pytest.raises(ValueError, match="nc_seed"):
+        eos_curve_grid(None, [1.4], GAPS[:1], [0.0], T_AGE, nc_seed=[0.0])

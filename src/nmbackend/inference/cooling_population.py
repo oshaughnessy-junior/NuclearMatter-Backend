@@ -65,8 +65,18 @@ class CoolingSource:
                    meta=r, **kw)
 
 
+def _soft_box_ln(x, lo, hi, s):
+    z1 = (x - lo) / s
+    z2 = (x - hi) / s
+    left = (z1 + z2) <= 0
+    a = np.where(left, log_ndtr(z1), log_ndtr(-z2))
+    b = np.where(left, log_ndtr(z2), log_ndtr(-z1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return a + np.log(-np.expm1(np.minimum(b - a, 0.0)))
+
+
 def _soft_box(x, lo, hi, s):
-    return 0.5 * (erf((x - lo) / (np.sqrt(2) * s)) - erf((x - hi) / (np.sqrt(2) * s)))
+    return np.exp(_soft_box_ln(x, lo, hi, s))
 
 
 def _split_normal_ln(x, mode, slo, shi):
@@ -106,42 +116,65 @@ def thermal_loglike(logL, src: CoolingSource, sigma_model=0.0):
         return _split_normal_ln(logL, th["mode"], slo, shi)
     if f == "uniform_log10L":
         s = np.sqrt(0.03 ** 2 + extra)
-        with np.errstate(divide="ignore"):
-            return np.log(np.maximum(_soft_box(logL, th["lo"], th["hi"], s), 1e-300)) \
-                - np.log(th["hi"] - th["lo"])
+        return _soft_box_ln(logL, th["lo"], th["hi"], s) - np.log(th["hi"] - th["lo"])
     if f == "upper_limit":
         s = np.sqrt(src.sigma_lim ** 2 + extra)
         return log_ndtr((th["log10_L_max"] - logL) / s)
     raise ValueError(f)
 
 
+def _mass_interp_weights(M_knots, m_fine):
+    """Bracketing knot indices, weights, and in-bounds mask for 1-D mass interpolation."""
+    M_knots = np.asarray(M_knots, float)
+    if M_knots.ndim != 1 or M_knots.size < 2 or not np.all(np.isfinite(M_knots)):
+        raise ValueError("M_knots must be a finite 1-D array with at least 2 knots")
+    if np.any(np.diff(M_knots) < 0):
+        raise ValueError("M_knots must be sorted in ascending order")
+    m_fine = np.asarray(m_fine, float)
+    idx = np.clip(np.searchsorted(M_knots, m_fine) - 1, 0, M_knots.size - 2)
+    dm = M_knots[idx + 1] - M_knots[idx]
+    w = np.where(dm > 0, (m_fine - M_knots[idx]) / np.where(dm > 0, dm, 1.0), 0.0)
+    in_bounds = np.isfinite(m_fine) & (m_fine >= M_knots[0]) & (m_fine <= M_knots[-1])
+    return idx, w, in_bounds
+
+
 def _interp_mass(logL, M_knots, m_fine):
-    """Linear interpolation of logL[M, ...] onto m_fine (values above the last knot: nan)."""
-    idx = np.clip(np.searchsorted(M_knots, m_fine) - 1, 0, len(M_knots) - 2)
-    w = (m_fine - M_knots[idx]) / (M_knots[idx + 1] - M_knots[idx])
-    out = (1 - w)[(...,) + (None,) * (logL.ndim - 1)] * logL[idx] \
-        + w[(...,) + (None,) * (logL.ndim - 1)] * logL[idx + 1]
-    out[(m_fine < M_knots[0]) | (m_fine > M_knots[-1])] = np.nan
+    """Linear interpolation of logL[M, ...] onto m_fine (values outside the knots: nan)."""
+    idx, w, in_bounds = _mass_interp_weights(M_knots, m_fine)
+    w_exp = w[(...,) + (None,) * (logL.ndim - 1)]
+    out = (1.0 - w_exp) * logL[idx] + w_exp * logL[idx + 1]
+    out[~in_bounds] = np.nan
     return out
 
 
-def split_at_onset(M_knots, n_durca, *arrays, eps=1e-6):
+def split_at_onset(M_knots, n_durca, *arrays, eps=0.0):
     """Stop mass interpolation across the dUrca switch.
 
     Unpaired dUrca turns on as a near step in mass (the first dUrca zone drops
     log L by ~3 dex), so linear interpolation between a slow and a fast knot
     invents intermediate luminosities.  Inserts two knots at the midpoint of the
     first slow->fast pair (n_durca 0 -> >0), carrying each side's nearest values.
+    With the default ``eps=0.0``, both knots sit at ``mid`` so no ``m_fine``
+    node (including ``m_fine == mid``) can be linearly blended across the step.
     Returns (M_knots, *arrays) with the mass axis first in every array.
     """
     M_knots = np.asarray(M_knots, float)
+    if M_knots.ndim != 1 or M_knots.size < 2 or not np.all(np.isfinite(M_knots)):
+        raise ValueError("M_knots must be a finite 1-D array with at least 2 knots")
+    if np.any(np.diff(M_knots) < 0):
+        raise ValueError("M_knots must be sorted in ascending order")
+    if eps < 0:
+        raise ValueError("eps must be non-negative")
     fast = np.asarray(n_durca) > 0
+    if fast.shape != M_knots.shape:
+        raise ValueError("n_durca must have the same shape as M_knots")
     j = np.flatnonzero(~fast[:-1] & fast[1:])
     if j.size == 0:
         return (M_knots,) + arrays
     j = int(j[0])
     mid = 0.5 * (M_knots[j] + M_knots[j + 1])
-    M2 = np.concatenate([M_knots[:j + 1], [mid - eps, mid + eps], M_knots[j + 1:]])
+    eps_eff = min(float(eps), 0.25 * (M_knots[j + 1] - M_knots[j]))
+    M2 = np.concatenate([M_knots[:j + 1], [mid - eps_eff, mid + eps_eff], M_knots[j + 1:]])
     out = [np.concatenate([a[:j + 1], a[j:j + 1], a[j + 1:j + 2], a[j + 1:]]) for a in arrays]
     return (M2, *out)
 
@@ -152,34 +185,56 @@ def source_mass_kernels(logL, M_knots, log_t, sources: Sequence[CoolingSource], 
 
     logL: [nM, nG, nEta, nT]; M_knots ascending (top knot ~ Mmax of the draw);
     sigma_model: None, scalar, array over log_t, or array shaped like logL.  Mass points outside the knots get 0.
-    valid: optional bool [nM, nG, nEta]; invalid curves are excluded from the eta average
-    (renormalized) and a mass point with no valid curve gets 0.
+    valid: optional bool [nM, nG, nEta] or [nM, nG, nEta, nT]; invalid curves (evaluated on each
+    source's age support) are excluded from the eta average (renormalized) and a mass point with
+    no valid curve gets 0.
     """
     nM, nG, nE, nT = logL.shape
     ew = np.full(nE, 1.0 / nE) if eta_weights is None else np.asarray(eta_weights, float)
-    finite = np.isfinite(logL).all(axis=-1)                    # [M, G, E]
-    ok = _interp_mass(finite.astype(float), M_knots, m_fine) > 0.999
+    idx, w, in_bounds = _mass_interp_weights(M_knots, m_fine)
+    w_left_zero = (w == 1.0)[:, None, None]
+    w_right_zero = (w == 0.0)[:, None, None]
+    in_b = in_bounds[:, None, None]
+    valid_arr = None
     if valid is not None:
-        ok &= _interp_mass(valid.astype(float), M_knots, m_fine) > 0.999
-    ok &= np.isfinite(m_fine)[:, None, None]
-    wE = ew[None, None, :] * ok                               # [m, G, E]
-    norm_e = wE.sum(-1)
+        valid_arr = np.asarray(valid, bool)
+        if valid_arr.shape not in ((nM, nG, nE), (nM, nG, nE, nT)):
+            raise ValueError(
+                f"valid must have shape {(nM, nG, nE)} or {(nM, nG, nE, nT)}, got {valid_arr.shape}"
+            )
     L0 = np.where(np.isfinite(logL), logL, 0.0)
     full_sm = sigma_model is not None and np.ndim(sigma_model) == 4
+    w4 = w[:, None, None, None]
     out = np.zeros((len(sources), len(m_fine), nG))
     for i, src in enumerate(sources):
         aw = age_weights(log_t, src)
         cols = np.nonzero(aw > 1e-5 * aw.max())[0]           # age support (weight > 1e-5 peak)
-        lf = np.nan_to_num(_interp_mass(L0[..., cols], M_knots, m_fine))   # [m, G, E, t]
+        aw_c = aw[cols]
+        aw_c = aw_c / aw_c.sum()
+        knot_ok = np.isfinite(logL[..., cols]).all(axis=-1)  # [M, G, E]
+        if valid_arr is not None:
+            knot_ok &= valid_arr if valid_arr.ndim == 3 else valid_arr[..., cols].all(axis=-1)
+        ok = in_b & (w_left_zero | knot_ok[idx]) & (w_right_zero | knot_ok[idx + 1])
+        wE = ew[None, None, :] * ok                           # [m, G, E]
+        norm_e = wE.sum(-1)
+        L_sub = L0[..., cols]
+        lf = (1.0 - w4) * L_sub[idx] + w4 * L_sub[idx + 1]   # [m, G, E, t]
         if sigma_model is None:
             sm = 0.0
         elif full_sm:
-            sm = np.nan_to_num(_interp_mass(np.asarray(sigma_model, float)[..., cols],
-                                            M_knots, m_fine))
+            sm_sub = np.nan_to_num(np.asarray(sigma_model, float)[..., cols])
+            sm = (1.0 - w4) * sm_sub[idx] + w4 * sm_sub[idx + 1]
         else:
             sm = np.broadcast_to(sigma_model, log_t.shape)[cols]
-        pe = np.exp(thermal_loglike(lf, src, sm)) @ aw[cols]  # [m, G, E]
-        out[i] = np.where(norm_e > 0, (pe * wE).sum(-1) / np.where(norm_e > 0, norm_e, 1), 0.0)
+        ll = thermal_loglike(lf, src, sm)                     # [m, G, E, t]
+        log_pe = logsumexp(ll + np.log(aw_c), axis=-1)        # [m, G, E]
+        valid_e = wE > 0
+        log_w = np.where(valid_e, np.log(np.where(valid_e, wE, 1.0)), -np.inf)
+        log_terms = np.where(valid_e, log_pe + log_w, -np.inf)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_num = logsumexp(log_terms, axis=-1)
+            log_den = np.log(np.where(norm_e > 0, norm_e, 1.0))
+            out[i] = np.where(norm_e > 0, np.exp(log_num - log_den), 0.0)
     return out.transpose(0, 2, 1)                             # [i, G, m]
 
 
@@ -199,7 +254,8 @@ class IsoPopulation:
 
 def population_density(pop: IsoPopulation, m_fine):
     """Untruncated densities F[k, m] and their CDF along m_fine (for truncation)."""
-    mu, sg, al, fe = (np.atleast_1d(np.asarray(x, float))[:, None]
+    n = pop.n
+    mu, sg, al, fe = (np.broadcast_to(np.asarray(x, float), (n,))[:, None]
                       for x in (pop.mu, pop.sigma, pop.alpha, pop.f_ecsn))
     m = m_fine[None, :]
     z = (m - mu) / sg
@@ -228,7 +284,7 @@ def mixture_density(pop: IsoPopulation, m_fine, mmax):
     mm = np.broadcast_to(np.asarray(mmax, float), (pop.n,))
     Zs = np.array([np.interp(x, m_fine, r) for x, r in zip(mm, F_sn)])
     Ze = np.array([np.interp(x, m_fine, r) for x, r in zip(mm, F_ec)])
-    fe = np.atleast_1d(np.asarray(pop.f_ecsn, float))[:, None]
+    fe = np.broadcast_to(np.asarray(pop.f_ecsn, float), (pop.n,))[:, None]
     p = ((1 - fe) * f_sn / np.where(Zs > 0, Zs, np.inf)[:, None]
          + fe * f_ec / np.where(Ze > 1e-300, Ze, np.inf)[:, None])
     return p * (m_fine[None, :] <= mm[:, None])
@@ -244,7 +300,7 @@ def log_like_grid(S, Mmax, pop: IsoPopulation, m_fine, chunk=64):
     nE, nI, nG, nm = S.shape
     (f_sn, f_ec), (F_sn, F_ec) = population_density(pop, m_fine)
     Zsn, Zec = _trunc_norm((F_sn, F_ec), m_fine, np.asarray(Mmax))   # [k, e]
-    fe_k = np.atleast_1d(np.asarray(pop.f_ecsn, float))[:, None, None, None]
+    fe_k = np.broadcast_to(np.asarray(pop.f_ecsn, float), (pop.n,))[:, None, None, None]
     dm = np.gradient(m_fine)
     out = np.empty((pop.n, nE, nG))
     for e0 in range(0, nE, chunk):
@@ -290,9 +346,10 @@ def star_mass_posterior(w, S_i, Mmax, pop: IsoPopulation, m_fine):
     """
     (f_sn, f_ec), (F_sn, F_ec) = population_density(pop, m_fine)
     Zsn, Zec = _trunc_norm((F_sn, F_ec), m_fine, np.asarray(Mmax))
+    fe_arr = np.broadcast_to(np.asarray(pop.f_ecsn, float), (pop.n,))
     out = np.zeros_like(m_fine)
     for k in np.nonzero(w.sum(axis=(1, 2)) > 1e-12 * w.sum())[0]:
-        fe = np.atleast_1d(pop.f_ecsn)[k]
+        fe = fe_arr[k]
         prior = ((1 - fe) * f_sn[k][None, :] / np.where(Zsn[k] > 0, Zsn[k], np.inf)[:, None]
                  + fe * f_ec[k][None, :] / np.where(Zec[k] > 1e-300, Zec[k], np.inf)[:, None])
         prior = prior * (m_fine[None, :] <= np.asarray(Mmax)[:, None])   # [e, m]
