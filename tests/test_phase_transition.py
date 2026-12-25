@@ -117,14 +117,16 @@ def test_nudged_plateau_is_continuous():
 
 def _percolated_eos_table(n1_fm3=0.24, n2_fm3=0.52, bump_amp=0.45,
                           cs2_high=1.0 / 3.0, n_pts=300):
-    """Thermodynamically consistent 3rd-order (C^2 p(mu), C^0 cs2) percolated EOS.
+    """Thermodynamically consistent 3rd/4th-order percolated EOS.
 
     Joins a smooth MetaModel hadronic segment below n1_fm3 (with n_match_fac=3.0
     so no CSS jump precedes the bump) to a high-density cs2 = cs2_high branch
-    above n2_fm3 via a continuous C^0 cs2(n) bump with kinks in d(cs2)/dn at
-    n1_fm3 and n2_fm3 (cf. Clevinger+2026 arXiv:2506.24069 and Hammond+2026
-    arXiv:2508.10698).  Integrating d(ln mu)/d(ln n) = cs2(n) and dp/dn =
-    mu * cs2(n) with eps = mu * n - p enforces exact T=0 consistency.
+    above n2_fm3 via a continuous cs2(n) bump with a kink in d(cs2)/dn at n1_fm3
+    (C^0 cs2, 3rd-order) and a C^1 join at n2_fm3 where d(cs2)/dn = 0 on both
+    sides with a kink in d^2(cs2)/dn^2 (4th-order) (cf. Clevinger+2026
+    arXiv:2506.24069 and Hammond+2026 arXiv:2508.10698).  Integrating
+    d(ln mu)/d(ln n) = cs2(n) and dp/dn = mu * cs2(n) with eps = mu * n - p
+    enforces exact T=0 consistency.
     """
     from nmbackend.eos.base import build_h_and_cs2
     from nmbackend.eos.metamodel import DEFAULT_PARAMS, MetaModelEOS
@@ -142,6 +144,7 @@ def _percolated_eos_table(n1_fm3=0.24, n2_fm3=0.52, bump_amp=0.45,
     p1 = p_b[i1]
     mu1 = (e1 + p1) / n1
     cs2_1 = float(np.clip(c_b[i1], 0.02, 0.45))
+    assert cs2_1 == float(c_b[i1]), f"cs2_1 clipped at n1={n1}: {c_b[i1]}"
 
     n_hi = np.geomspace(n1, 1.6, n_pts)
     ln_n = np.log(n_hi)
@@ -170,7 +173,7 @@ def _percolated_eos_table(n1_fm3=0.24, n2_fm3=0.52, bump_amp=0.45,
 
 
 def test_percolated_higher_order_transition_matches_reference():
-    """Adversarial 3rd-order percolated EOS (Clevinger+2026 / Hammond+2026):
+    """Adversarial 3rd/4th-order percolated EOS (Clevinger+2026 / Hammond+2026):
     verify diffrax Hermite tidal solve agrees with the independent radius-domain
     SciPy (H, beta) reference across pre-bump, in-bump, and post-bump central
     enthalpies, and that an earlier (<2 n_sat) cs2 bump increases R(1.4) and
@@ -184,9 +187,17 @@ def test_percolated_higher_order_transition_matches_reference():
     early = _percolated_eos_table(n1_fm3=0.24, n2_fm3=0.52, bump_amp=0.45)
     late = _percolated_eos_table(n1_fm3=0.40, n2_fm3=0.72, bump_amp=0.45)
 
-    for tab, hcs in ((early, (0.05, 0.25, 0.45)), (late, (0.12, 0.28, 0.50))):
+    for tab, n1_fm3, n2_fm3, hcs in (
+        (early, 0.24, 0.52, (0.05, 0.25, 0.45)),
+        (late, 0.40, 0.72, (0.12, 0.28, 0.50)),
+    ):
         assert np.all(np.diff(np.asarray(tab.p)) > 0.0)
         assert np.all(np.diff(np.asarray(tab.eps)) > 0.0)
+        n_arr = np.asarray(tab.n, dtype=float)
+        h_arr = np.asarray(tab.h, dtype=float)
+        h_n1 = float(np.interp(n1_fm3, n_arr, h_arr))
+        h_n2 = float(np.interp(n2_fm3, n_arr, h_arr))
+        assert hcs[0] < h_n1 < hcs[1] < h_n2 < hcs[2], (hcs, h_n1, h_n2)
         for hc in hcs:
             a = solve_structure(tab, hc, rtol=1e-9, atol=1e-11)
             b = solve_reference(tab, hc, rtol=1e-10, atol=1e-12,
@@ -201,6 +212,8 @@ def test_percolated_higher_order_transition_matches_reference():
         r = np.asarray(fam.R_km)
         lam = np.asarray(fam.Lambda)
         top = int(np.argmax(np.where(np.asarray(fam.stable), m, -np.inf)))
+        assert np.all(np.diff(m[:top + 1]) > 0.0)
+        assert m[0] < 1.4 < m[top]
         r14 = float(np.interp(1.4, m[:top + 1], r[:top + 1]))
         l14 = float(np.interp(1.4, m[:top + 1], lam[:top + 1]))
         return r14, l14
