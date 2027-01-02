@@ -116,3 +116,27 @@ Foundations include Margueron, Hoffmann Casali & Gulminelli's metamodel
 [Damour & Nagar](https://arxiv.org/abs/0906.0096), and laboratory constraints from
 [Huth et al.](https://arxiv.org/abs/2107.06229) and
 [Tsang et al.](https://arxiv.org/abs/2310.11588).
+
+### Symmetric nuclear surface diagnostic
+
+For [Lopes v1](https://arxiv.org/pdf/2612.49668v1), Eqs. 39–50, use the local gradient approximation at a supplied saturation density in fm⁻³.
+
+```python
+import jax
+from nmbackend.eos.rmft import GM1
+from nmbackend.eos.rmf_surface import rmft_surface
+
+def surface(ms):
+    return rmft_surface(GM1, 0.1532, ms_mev=ms, mv_mev=783.)
+
+result = surface(512.)
+assert result.valid
+print(result.d, result.a_s)  # fm, MeV
+print(jax.grad(lambda ms: surface(ms).a_s)(512.))
+```
+
+Changing the scalar mass here holds the uniform coupling ratio fixed.
+Check saturation again if you change the bulk parameters.
+Tests use the rounded symmetric inputs in Table I for L3ωρ, GM1 and NL3.
+IU-FSU requires an additional quartic vector interaction.
+The trial profile supplies neither a crust EOS nor shell corrections.
